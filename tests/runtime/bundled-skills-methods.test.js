@@ -1,0 +1,474 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { createBundledSkillsMethods } = require("../../runtime/plugin/bundled-skills-methods");
+const { copyDirectoryRecursive } = require("../../runtime/skill-service");
+
+const CORE_TEMPLATE_STEMS = [
+  "ah-note/assets/每日笔记模板",
+  "ah-week/references/周报模板",
+  "ah-month/references/月报模板",
+  "ah-year/references/年报模板",
+  "ah-project/assets/项目模板",
+  "ah-read/references/文献笔记模板",
+  "ah-read/assets/进度模板",
+  "ah-inbox/assets/永久笔记模板",
+  "ah-init/references/HOME模板",
+  "ah-init/references/主题笔记模板",
+  "ah-init/references/领域页模板",
+];
+
+function writeFile(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, "utf8");
+}
+
+function createFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumanote-bundled-content-"));
+  const vaultPath = path.join(root, "vault");
+  const pluginRoot = path.join(vaultPath, ".obsidian", "plugins", "lumanote");
+  fs.mkdirSync(pluginRoot, { recursive: true });
+  writeFile(path.join(pluginRoot, "manifest.json"), "{}\n");
+
+  const bundledRoot = path.join(pluginRoot, "bundled-skills");
+  writeFile(path.join(bundledRoot, "ah-test", "SKILL.md"), "---\nname: ah-test\ndescription: test\n---\n\n# Test\n");
+  writeFile(path.join(bundledRoot, "ah-test", "references", "guide.md"), "# Chinese Ref\n");
+  writeFile(path.join(bundledRoot, "ah-test", "references", "guide.en.md"), "# English Ref\n");
+  writeFile(path.join(bundledRoot, "ah-test", "references", "guide.ru.md"), "# Russian Ref\n");
+  writeFile(path.join(bundledRoot, "resources", "templates-default", "示例模板.md"), "fallback-template\n");
+  writeFile(path.join(bundledRoot, "resources", "templates-default", "示例模板.en.md"), "fallback-template-en\n");
+  writeFile(path.join(bundledRoot, "resources", "templates-default", "示例模板.ru.md"), "fallback-template-ru\n");
+  writeFile(path.join(bundledRoot, "template-map.json"), JSON.stringify({
+    version: 1,
+    metaTemplatesDir: "Meta/模板",
+    metaTemplatesDirs: {
+      "zh-CN": "Meta/模板",
+      en: "Meta/Templates",
+      ru: "Meta/Шаблоны",
+    },
+    entries: [
+      {
+        id: "sample-template",
+        metaSource: "示例模板.md",
+        fallback: "resources/templates-default/示例模板.md",
+        targets: [
+          "ah-test/assets/templates/示例模板.md",
+        ],
+        locales: {
+          en: {
+            metaSource: "Sample-Template.md",
+            targets: [
+              "ah-test/assets/templates/Sample-Template.md",
+            ],
+          },
+          ru: {
+            metaSource: "Sample-Template.ru.md",
+            targets: [
+              "ah-test/assets/templates/Sample-Template.ru.md",
+            ],
+          },
+        },
+      },
+    ],
+  }, null, 2));
+
+  const plugin = {
+    app: { vault: { configDir: ".obsidian" } },
+    manifest: {
+      id: "lumanote",
+      dir: pluginRoot,
+      version: "9.9.9",
+    },
+    settings: { skillsDir: ".opencode/skills" },
+    runtimeState: {},
+    getVaultPath: () => vaultPath,
+    ensureRuntimeModules: () => ({ copyDirectoryRecursive }),
+  };
+  Object.assign(plugin, createBundledSkillsMethods({ pluginDirname: pluginRoot }));
+
+  return { root, vaultPath, pluginRoot, plugin, bundledRoot };
+}
+
+test("core bundled templates should include zh base, English, and Russian variants", () => {
+  const bundledRoot = path.join(__dirname, "../../bundled-skills");
+  for (const stem of CORE_TEMPLATE_STEMS) {
+    assert.equal(fs.existsSync(path.join(bundledRoot, `${stem}.md`)), true, `${stem}.md`);
+    assert.equal(fs.existsSync(path.join(bundledRoot, `${stem}.en.md`)), true, `${stem}.en.md`);
+    assert.equal(fs.existsSync(path.join(bundledRoot, `${stem}.ru.md`)), true, `${stem}.ru.md`);
+  }
+});
+
+test("syncBundledContent should install bundled skill and fallback template", async () => {
+  const fixture = createFixture();
+  try {
+    const result = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      defaultConflictAction: "skip",
+    });
+
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.synced, 1);
+    assert.equal(result.total, 1);
+    assert.equal(result.syncedTemplates, 1);
+    assert.equal(result.totalTemplates, 1);
+
+    const skillFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.md");
+    const templateFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "示例模板.md");
+    assert.equal(fs.existsSync(skillFile), true);
+    assert.equal(fs.existsSync(templateFile), true);
+    assert.equal(fs.readFileSync(templateFile, "utf8"), "fallback-template\n");
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledContent should prefer Meta template over fallback", async () => {
+  const fixture = createFixture();
+  try {
+    writeFile(path.join(fixture.vaultPath, "Meta", "模板", "示例模板.md"), "meta-template\n");
+
+    const result = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      defaultConflictAction: "skip",
+    });
+
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.syncedTemplates, 1);
+
+    const templateFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "示例模板.md");
+    assert.equal(fs.readFileSync(templateFile, "utf8"), "meta-template\n");
+    assert.deepEqual(result.templates.fallbackUsed, []);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledContent should allow skip/replace conflicts for templates", async () => {
+  const fixture = createFixture();
+  try {
+    await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      defaultConflictAction: "skip",
+    });
+
+    const templateFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "示例模板.md");
+    writeFile(templateFile, "custom-template\n");
+
+    const skipped = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      resolveConflict: async () => "skip",
+      defaultConflictAction: "skip",
+    });
+    assert.equal(fs.readFileSync(templateFile, "utf8"), "custom-template\n");
+    assert.equal(skipped.templates.skippedCount > 0, true);
+
+    const replaced = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      resolveConflict: async (conflict) => (conflict.kind === "skill" ? "skip" : "replace"),
+      defaultConflictAction: "skip",
+      backupDir: ".opencode/test-backups",
+    });
+    assert.equal(fs.readFileSync(templateFile, "utf8"), "fallback-template\n");
+    assert.equal(replaced.templates.replacedCount > 0, true);
+    assert.equal(Boolean(replaced.templates.backupRoot), true);
+    assert.equal(fs.existsSync(replaced.templates.backupRoot), true);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledContent should install locale-specific SKILL.md and switch on locale change", async () => {
+  const fixture = createFixture();
+  try {
+    writeFile(path.join(fixture.bundledRoot, "ah-test", "SKILL.zh-CN.md"), "---\nname: ah-test\ndescription: 中文\n---\n\n# 中文版\n");
+    writeFile(path.join(fixture.bundledRoot, "ah-test", "SKILL.en.md"), "---\nname: ah-test\ndescription: English\n---\n\n# English\n");
+
+    const first = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "en",
+      syncTemplates: false,
+      defaultConflictAction: "skip",
+    });
+    assert.equal(first.errors.length, 0);
+    const installedSkill = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.md");
+    assert.equal(fs.readFileSync(installedSkill, "utf8").includes("# English"), true);
+    assert.equal(String(first.stamp || "").includes("locale=en"), true);
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.en.md")), false);
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.zh-CN.md")), false);
+
+    const second = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: false,
+      locale: "zh-CN",
+      syncTemplates: false,
+      defaultConflictAction: "replace",
+    });
+    assert.equal(second.errors.length, 0);
+    assert.equal(second.synced, 1);
+    assert.equal(fs.readFileSync(installedSkill, "utf8").includes("# 中文版"), true);
+    assert.equal(String(second.stamp || "").includes("locale=zh-CN"), true);
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.en.md")), false);
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.zh-CN.md")), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledContent should preserve existing skills and templates with default skip behavior", async () => {
+  const fixture = createFixture();
+  try {
+    await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      defaultConflictAction: "replace",
+    });
+
+    const skillFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.md");
+    const templateFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "示例模板.md");
+    writeFile(skillFile, "custom skill\n");
+    writeFile(templateFile, "custom template\n");
+
+    const result = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+    });
+
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.skills.skippedCount, 1);
+    assert.equal(result.templates.skippedCount, 1);
+    assert.equal(fs.readFileSync(skillFile, "utf8"), "custom skill\n");
+    assert.equal(fs.readFileSync(templateFile, "utf8"), "custom template\n");
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledContent should update existing bundled skill in place", async () => {
+  const fixture = createFixture();
+  try {
+    const first = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: false,
+      defaultConflictAction: "replace",
+    });
+    assert.equal(first.errors.length, 0);
+
+    const skillDir = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test");
+    const skillFile = path.join(skillDir, "SKILL.md");
+    const userSidecar = path.join(skillDir, "user-sidecar.md");
+    writeFile(userSidecar, "user note\n");
+    writeFile(path.join(fixture.bundledRoot, "ah-test", "SKILL.md"), "---\nname: ah-test\ndescription: updated\n---\n\n# Updated\n");
+
+    const second = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: false,
+      defaultConflictAction: "replace",
+    });
+    assert.equal(second.errors.length, 0);
+    assert.equal(second.skills.replacedCount, 1);
+    assert.equal(fs.readFileSync(skillFile, "utf8").includes("# Updated"), true);
+    assert.equal(fs.readFileSync(userSidecar, "utf8"), "user note\n");
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledContent should localize references to canonical path by locale", async () => {
+  const fixture = createFixture();
+  try {
+    const enResult = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "en",
+      syncTemplates: false,
+      defaultConflictAction: "skip",
+    });
+    assert.equal(enResult.errors.length, 0);
+    const refFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "references", "guide.md");
+    assert.equal(fs.readFileSync(refFile, "utf8"), "# English Ref\n");
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "references", "guide.en.md")), false);
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "references", "guide.zh-CN.md")), false);
+
+    const zhResult = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: false,
+      defaultConflictAction: "replace",
+    });
+    assert.equal(zhResult.errors.length, 0);
+    assert.equal(fs.readFileSync(refFile, "utf8"), "# Chinese Ref\n");
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "references", "guide.en.md")), false);
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "references", "guide.zh-CN.md")), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledContent should use Russian resources and templates without requiring Russian SKILL.md", async () => {
+  const fixture = createFixture();
+  try {
+    writeFile(path.join(fixture.bundledRoot, "ah-test", "SKILL.en.md"), "---\nname: ah-test\ndescription: English\n---\n\n# English\n");
+
+    const result = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "ru",
+      syncTemplates: true,
+      defaultConflictAction: "skip",
+    });
+
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.locale, "ru");
+
+    const installedSkill = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "SKILL.md");
+    const refFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "references", "guide.md");
+    const templateFile = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "Sample-Template.ru.md");
+
+    assert.equal(fs.readFileSync(installedSkill, "utf8").includes("# English"), true);
+    assert.equal(fs.readFileSync(refFile, "utf8"), "# Russian Ref\n");
+    assert.equal(fs.existsSync(path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "references", "guide.ru.md")), false);
+    assert.equal(fs.readFileSync(templateFile, "utf8"), "fallback-template-ru\n");
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledTemplates should prefer en fallback before base meta and keep zh base meta priority", async () => {
+  const fixture = createFixture();
+  try {
+    writeFile(path.join(fixture.vaultPath, "Meta", "模板", "示例模板.md"), "meta-template-base\n");
+
+    const enResult = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "en",
+      syncTemplates: true,
+      defaultConflictAction: "skip",
+    });
+    assert.equal(enResult.errors.length, 0);
+    const templateFileEn = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "Sample-Template.md");
+    assert.equal(fs.readFileSync(templateFileEn, "utf8"), "fallback-template-en\n");
+
+    const zhResult = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      defaultConflictAction: "replace",
+    });
+    assert.equal(zhResult.errors.length, 0);
+    const templateFileZh = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "示例模板.md");
+    assert.equal(fs.readFileSync(templateFileZh, "utf8"), "meta-template-base\n");
+    assert.equal(fs.existsSync(templateFileEn), true);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledTemplates should keep stale locale files by default and clean only when requested", async () => {
+  const fixture = createFixture();
+  try {
+    const zhResult = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      defaultConflictAction: "replace",
+    });
+    assert.equal(zhResult.errors.length, 0);
+
+    const templateFileZh = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "示例模板.md");
+    const templateFileEn = path.join(fixture.vaultPath, ".opencode", "skills", "ah-test", "assets", "templates", "Sample-Template.md");
+    assert.equal(fs.existsSync(templateFileZh), true);
+    assert.equal(fs.existsSync(templateFileEn), false);
+
+    const enResult = await fixture.plugin.syncBundledTemplates(fixture.vaultPath, {
+      locale: "en",
+      defaultConflictAction: "replace",
+    });
+    assert.equal(enResult.errors.length, 0);
+    assert.equal(fs.existsSync(templateFileEn), true);
+    assert.equal(fs.existsSync(templateFileZh), true);
+    assert.equal(fs.readFileSync(templateFileEn, "utf8"), "fallback-template-en\n");
+    assert.equal(Number(enResult.cleanedStaleCount || 0), 0);
+
+    const cleanResult = await fixture.plugin.syncBundledTemplates(fixture.vaultPath, {
+      locale: "en",
+      defaultConflictAction: "replace",
+      cleanStale: true,
+    });
+    assert.equal(cleanResult.errors.length, 0);
+    assert.equal(fs.existsSync(templateFileZh), false);
+    assert.equal(Number(cleanResult.cleanedStaleCount || 0) > 0, true);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("syncBundledTemplates should render path variables before installing templates", async () => {
+  const fixture = createFixture();
+  try {
+    writeFile(
+      path.join(fixture.bundledRoot, "resources", "templates-default", "示例模板.md"),
+      "Daily={{notePaths.dailyNotes}} Memory={{metaPaths.memory}} Skills={{skillsDir}}\n",
+    );
+    fixture.plugin.settings.notePaths = { dailyNotes: "Custom/Daily" };
+    fixture.plugin.settings.metaPaths = { metaRoot: "Custom" };
+    fixture.plugin.settings.skillsDir = ".custom/skills";
+
+    const result = await fixture.plugin.syncBundledContent(fixture.vaultPath, {
+      force: true,
+      locale: "zh-CN",
+      syncTemplates: true,
+      defaultConflictAction: "replace",
+    });
+    assert.equal(result.errors.length, 0);
+
+    const templateFile = path.join(fixture.vaultPath, ".custom", "skills", "ah-test", "assets", "templates", "示例模板.md");
+    assert.equal(
+      fs.readFileSync(templateFile, "utf8"),
+      "Daily=Custom/Daily Memory=Custom/ai-memory Skills=.custom/skills\n",
+    );
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("resetMetaTemplateBaseline should switch Meta template filename by locale", async () => {
+  const fixture = createFixture();
+  try {
+    const zhReset = await fixture.plugin.resetMetaTemplateBaseline(fixture.vaultPath, {
+      locale: "zh-CN",
+      defaultConflictAction: "replace",
+    });
+    assert.equal(zhReset.errors.length, 0);
+
+    const metaZh = path.join(fixture.vaultPath, "Meta", "模板", "示例模板.md");
+    const metaEn = path.join(fixture.vaultPath, "Meta", "Templates", "Sample-Template.md");
+    assert.equal(fs.existsSync(metaZh), true);
+    assert.equal(fs.existsSync(metaEn), false);
+
+    const enReset = await fixture.plugin.resetMetaTemplateBaseline(fixture.vaultPath, {
+      locale: "en",
+      defaultConflictAction: "replace",
+    });
+    assert.equal(enReset.errors.length, 0);
+    assert.equal(fs.existsSync(metaEn), true);
+    assert.equal(fs.existsSync(metaZh), true);
+    assert.equal(fs.readFileSync(metaEn, "utf8"), "fallback-template-en\n");
+    assert.equal(Number(enReset.cleanedStaleCount || 0), 0);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});

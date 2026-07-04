@@ -1,0 +1,9 @@
+{
+  "id": "lumanote",
+  "name": "LumaNote",
+  "version": "0.5.11",
+  "minAppVersion": "1.5.0",
+  "description": "AI note workspace with dashboard home, quick capture, mobile shortcuts, built-in skills, and direct API workflows.",
+  "author": "OwenSol",
+  "isDesktopOnly": false
+}
